@@ -34,13 +34,10 @@ async def init_whatsapp():
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     })
     
-    # Use 'load' instead of 'networkidle' to avoid timeout
     await page.goto("https://web.whatsapp.com", wait_until="load", timeout=60000)
-    
-    # Wait for page to fully load
     await asyncio.sleep(5)
     
-    print("WhatsApp Web initialized. Check /qr endpoint for QR code if not logged in.")
+    print("✅ WhatsApp Web initialized. Open /qr to scan QR code.")
 
 
 async def close_whatsapp():
@@ -60,97 +57,37 @@ async def lifespan(app: FastAPI):
     await close_whatsapp()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    title="WhatsApp Web API",
+    description="Send WhatsApp messages via API using WhatsApp Web",
+    version="1.0.0",
+    lifespan=lifespan
+)
 
 
 class MessageRequest(BaseModel):
-    phone_no: str  # Phone number with country code (e.g., "919876543210")
+    phone_no: str
     message: str
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "phone_no": "919876543210",
+                "message": "Hello from WhatsApp API!"
+            }
+        }
 
 
 @app.get("/")
 async def root():
-    return {"message": "WhatsApp API is running. Scan QR at /qr if not logged in."}
+    """API Health Check"""
+    return {"status": "running", "message": "WhatsApp API is running. Open /qr to scan QR code."}
 
 
-@app.get("/refresh")
-async def refresh_page():
-    """Refresh WhatsApp Web page"""
-    global page
-    
-    if not page:
-        raise HTTPException(status_code=500, detail="Browser not initialized")
-    
-    await page.goto("https://web.whatsapp.com", wait_until="load", timeout=60000)
-    await asyncio.sleep(5)
-    
-    return {"status": "refreshed", "message": "Page refreshed. Check /qr or /status"}
-
-
-@app.get("/screenshot")
-async def get_screenshot():
-    """Get a screenshot of current page state for debugging"""
-    global page
-    
-    if not page:
-        raise HTTPException(status_code=500, detail="Browser not initialized")
-    
-    screenshot_path = os.path.join(os.getcwd(), "debug_screenshot.png")
-    await page.screenshot(path=screenshot_path, full_page=True)
-    
-    return FileResponse(screenshot_path, media_type="image/png")
-
-
-@app.get("/qr")
-async def get_qr_code():
-    """
-    Get QR code image for WhatsApp Web login.
-    Scan this QR code with your WhatsApp mobile app.
-    """
-    global page
-    
-    if not page:
-        raise HTTPException(status_code=500, detail="Browser not initialized")
-    
-    try:
-        # DON'T refresh - just wait for QR to be visible
-        # Refreshing causes a new QR which expires quickly
-        
-        # Wait a moment for QR to be fully rendered
-        await asyncio.sleep(1)
-        
-        # Try multiple selectors for QR code
-        qr_selectors = [
-            'canvas',
-            '[data-testid="qrcode"]',
-            'div[data-ref] canvas',
-        ]
-        
-        for selector in qr_selectors:
-            try:
-                qr_element = await page.wait_for_selector(selector, timeout=5000)
-                if qr_element:
-                    qr_path = os.path.join(os.getcwd(), "qr_code.png")
-                    # Take high quality screenshot
-                    await qr_element.screenshot(path=qr_path, type="png")
-                    return FileResponse(qr_path, media_type="image/png")
-            except:
-                continue
-        
-        # If no QR found, take full screenshot
-        screenshot_path = os.path.join(os.getcwd(), "page_screenshot.png")
-        await page.screenshot(path=screenshot_path, full_page=True)
-        return FileResponse(screenshot_path, media_type="image/png", filename="page_state.png")
-        
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
-
-
-@app.get("/qr-page")
+@app.get("/qr", response_class=HTMLResponse)
 async def get_qr_page():
     """
-    Returns an HTML page that auto-refreshes the QR code every 2 seconds.
-    Open this in browser and scan from there.
+    QR Code Scanner Page - Open this in browser to scan WhatsApp QR code
     """
     html_content = """
     <!DOCTYPE html>
@@ -170,88 +107,115 @@ async def get_qr_page():
                 font-family: Arial, sans-serif;
             }
             h1 { color: #25D366; }
-            img { 
-                max-width: 300px; 
-                border: 4px solid #25D366;
+            .qr-container {
+                background: white;
+                padding: 20px;
                 border-radius: 10px;
+                margin: 20px;
             }
-            p { color: #aaa; }
+            img { 
+                max-width: 280px;
+                display: block;
+            }
+            p { color: #aaa; margin: 10px 0; }
+            #status {
+                padding: 10px 20px;
+                border-radius: 5px;
+                font-weight: bold;
+            }
+            .logged-in { background: #25D366; color: white; }
+            .waiting { background: #f0ad4e; color: black; }
         </style>
     </head>
     <body>
-        <h1>📱 Scan QR Code</h1>
+        <h1>📱 WhatsApp Web Login</h1>
         <p>Open WhatsApp → Settings → Linked Devices → Link a Device</p>
-        <img id="qr" src="/qr" alt="QR Code">
-        <p>QR refreshes automatically every 3 seconds</p>
-        <p id="status">Checking status...</p>
+        <div class="qr-container">
+            <img id="qr" src="/qr-image" alt="QR Code">
+        </div>
+        <p id="status" class="waiting">Checking status...</p>
         <script>
-            // Refresh QR image every 3 seconds
             setInterval(() => {
-                document.getElementById('qr').src = '/qr?' + new Date().getTime();
+                document.getElementById('qr').src = '/qr-image?' + Date.now();
             }, 3000);
             
-            // Check login status every 2 seconds
             setInterval(async () => {
                 try {
                     const res = await fetch('/status');
                     const data = await res.json();
-                    document.getElementById('status').textContent = data.message;
-                    if (data.status === 'logged_in') {
-                        document.getElementById('status').textContent = '✅ ' + data.message;
-                        document.getElementById('status').style.color = '#25D366';
-                    }
+                    const el = document.getElementById('status');
+                    el.textContent = data.message;
+                    el.className = data.status === 'logged_in' ? 'logged-in' : 'waiting';
                 } catch(e) {}
             }, 2000);
         </script>
     </body>
     </html>
     """
-    from fastapi.responses import HTMLResponse
     return HTMLResponse(content=html_content)
 
 
-@app.get("/status")
-async def check_status():
-    """Check if WhatsApp Web is logged in"""
+@app.get("/qr-image")
+async def get_qr_image():
+    """Returns the QR code image"""
     global page
     
     if not page:
         raise HTTPException(status_code=500, detail="Browser not initialized")
     
     try:
-        # Multiple selectors that indicate logged in state
-        logged_in_selectors = [
-            '[data-testid="chat-list-search"]',
-            '[data-testid="chat-list"]',
-            '#side',
-            '[data-testid="default-user"]',
-            'div[data-testid="cell-frame-container"]'
-        ]
+        await asyncio.sleep(0.5)
+        
+        qr_selectors = ['canvas', '[data-testid="qrcode"]', 'div[data-ref] canvas']
+        
+        for selector in qr_selectors:
+            try:
+                qr_element = await page.wait_for_selector(selector, timeout=3000)
+                if qr_element:
+                    qr_path = os.path.join(os.getcwd(), "qr_code.png")
+                    await qr_element.screenshot(path=qr_path, type="png")
+                    return FileResponse(qr_path, media_type="image/png")
+            except:
+                continue
+        
+        # Return full page screenshot if no QR found
+        screenshot_path = os.path.join(os.getcwd(), "page_screenshot.png")
+        await page.screenshot(path=screenshot_path, full_page=True)
+        return FileResponse(screenshot_path, media_type="image/png")
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/status")
+async def check_status():
+    """Check WhatsApp Web login status"""
+    global page
+    
+    if not page:
+        raise HTTPException(status_code=500, detail="Browser not initialized")
+    
+    try:
+        logged_in_selectors = ['#side', '[data-testid="chat-list"]', '[data-testid="default-user"]']
         
         for selector in logged_in_selectors:
             try:
-                element = await page.wait_for_selector(selector, timeout=3000)
+                element = await page.wait_for_selector(selector, timeout=2000)
                 if element:
-                    return {"status": "logged_in", "message": "WhatsApp Web is ready"}
+                    return {"status": "logged_in", "message": "✅ WhatsApp Web is ready!"}
             except:
                 continue
         
-        # Check for QR code (means not logged in)
         qr_selectors = ['canvas', '[data-testid="qrcode"]']
         for selector in qr_selectors:
             try:
-                qr = await page.wait_for_selector(selector, timeout=3000)
+                qr = await page.wait_for_selector(selector, timeout=2000)
                 if qr:
-                    return {"status": "waiting_for_qr", "message": "Please scan QR code at /qr endpoint"}
+                    return {"status": "waiting_for_qr", "message": "⏳ Please scan QR code"}
             except:
                 continue
         
-        # Check page title
-        title = await page.title()
-        if "WhatsApp" in title:
-            return {"status": "loading", "message": "WhatsApp is loading, please wait..."}
-        
-        return {"status": "unknown", "message": "Check /screenshot for page state"}
+        return {"status": "loading", "message": "⏳ Loading WhatsApp Web..."}
         
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -261,7 +225,9 @@ async def check_status():
 async def send_whatsapp_message(request: MessageRequest):
     """
     Send WhatsApp message to a phone number.
-    Make sure to scan the QR code first at /qr endpoint.
+    
+    - **phone_no**: Phone number with country code (e.g., "919876543210" for India)
+    - **message**: Message text to send
     """
     global page
     
@@ -272,31 +238,27 @@ async def send_whatsapp_message(request: MessageRequest):
     message = request.message
     
     try:
-        # Navigate to chat using wa.me link - use 'load' instead of 'networkidle'
         url = f"https://web.whatsapp.com/send?phone={phone}&text={message}"
         await page.goto(url, wait_until="load", timeout=60000)
-        
-        # Wait for page to stabilize
         await asyncio.sleep(8)
         
-        # Check if there's an "invalid phone" popup
+        # Check for invalid phone popup
         try:
             invalid_popup = await page.query_selector('div[data-testid="popup-contents"]')
             if invalid_popup:
                 popup_text = await invalid_popup.inner_text()
                 if "invalid" in popup_text.lower() or "not on whatsapp" in popup_text.lower():
-                    raise HTTPException(status_code=400, detail=f"Invalid phone number or not on WhatsApp: {phone}")
+                    raise HTTPException(status_code=400, detail=f"Phone number not on WhatsApp: {phone}")
         except HTTPException:
             raise
         except:
             pass
         
-        # Multiple selectors for message input box
+        # Find message input
         input_selectors = [
             '[data-testid="conversation-compose-box-input"]',
             'div[contenteditable="true"][data-tab="10"]',
             'footer div[contenteditable="true"]',
-            'div[title="Type a message"]',
             '#main footer div[contenteditable="true"]',
             'div[role="textbox"]'
         ]
@@ -304,28 +266,21 @@ async def send_whatsapp_message(request: MessageRequest):
         input_box = None
         for selector in input_selectors:
             try:
-                input_box = await page.wait_for_selector(selector, timeout=15000)
+                input_box = await page.wait_for_selector(selector, timeout=10000)
                 if input_box:
                     break
             except:
                 continue
         
         if not input_box:
-            # Take screenshot for debugging
             await page.screenshot(path="error_screenshot.png")
-            raise HTTPException(status_code=500, detail="Could not find message input. Check /screenshot")
+            raise HTTPException(status_code=500, detail="Could not find message input")
         
-        # Click on input and type message (in case URL encoding didn't work)
         await input_box.click()
         await asyncio.sleep(1)
         
-        # Multiple selectors for send button
-        send_selectors = [
-            '[data-testid="send"]',
-            'button[aria-label="Send"]',
-            'span[data-icon="send"]',
-            '[aria-label="Send"]'
-        ]
+        # Find and click send button
+        send_selectors = ['[data-testid="send"]', 'span[data-icon="send"]', '[aria-label="Send"]']
         
         send_button = None
         for selector in send_selectors:
@@ -338,26 +293,16 @@ async def send_whatsapp_message(request: MessageRequest):
         
         if send_button:
             await send_button.click()
-            await asyncio.sleep(2)
-            
-            return {
-                "status": "success",
-                "message": f"Message sent to {phone}"
-            }
         else:
-            # Try pressing Enter as fallback
             await page.keyboard.press("Enter")
-            await asyncio.sleep(2)
-            
-            return {
-                "status": "success",
-                "message": f"Message sent to {phone} (via Enter key)"
-            }
+        
+        await asyncio.sleep(2)
+        
+        return {"status": "success", "message": f"Message sent to {phone}"}
         
     except HTTPException:
         raise
     except Exception as e:
-        # Take screenshot on error
         try:
             await page.screenshot(path="error_screenshot.png")
         except:
